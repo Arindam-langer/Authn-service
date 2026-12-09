@@ -146,7 +146,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, req *http.Request) {
 		_ = h.authStore.RevokeAllUserTokens(req.Context(), token.UserID)
 
 		clearRefreshTokenCookie(w)
-		throwError(w, "Nice Try!! Bitcch did you think this would word. Please log in again.", http.StatusUnauthorized, nil)
+		throwError(w, "refresh token reuse detected, please sign in again", http.StatusUnauthorized, nil)
 		return
 	}
 
