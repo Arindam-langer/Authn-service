@@ -10,6 +10,7 @@ import (
 
 	"github.com/Arindam-langer/authn-service/internal/model"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -19,6 +20,9 @@ type DBStore struct {
 
 //go:embed schema.sql
 var schema string
+
+// uniqueViolation is the Postgres error code for a duplicate value in a UNIQUE column.
+const uniqueViolation = "23505"
 
 // New initializes a connection pool to Postgres and verifies the connection.
 func New(ctx context.Context, connectionURL string) (*DBStore, error) {
@@ -52,6 +56,10 @@ func (d *DBStore) CreateUser(ctx context.Context, username, email, phoneUUID, pa
         VALUES ($1, $2, $3, $4)
     `, username, email, phoneUUID, password)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
+			return model.ErrUserExists
+		}
 		return fmt.Errorf("creating user: %w", err)
 	}
 	return nil
@@ -63,6 +71,9 @@ func (d *DBStore) GetUserByPhoneUUID(ctx context.Context, phoneUUID string) (*mo
 		SELECT id, username, email, phone_uuid, password FROM users WHERE phone_uuid = $1
 	`, phoneUUID).Scan(&u.ID, &u.Username, &u.Email, &u.PhoneUUID, &u.Password)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, model.ErrUserNotFound
+		}
 		return nil, fmt.Errorf("get user by phone uuid: %w", err)
 	}
 	return &u, nil
@@ -93,6 +104,43 @@ func (d *DBStore) GetRefreshToken(ctx context.Context, tokenHash string) (*model
 	}
 
 	return &rt, nil
+}
+
+// RotateRefreshToken swaps an old refresh token for a new one in one transaction.
+// It returns false if the old token was already revoked, so out of two requests
+// sending the same token at the same time only one can win.
+func (d *DBStore) RotateRefreshToken(ctx context.Context, oldHash, newHash string, expiresAt time.Time) (bool, error) {
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin rotate: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// The second request waits here until the first one commits, then matches no rows.
+	var userID int
+	err = tx.QueryRow(ctx,
+		`UPDATE refresh_tokens SET revoked = TRUE
+		 WHERE token_hash = $1 AND revoked = FALSE
+		 RETURNING user_id`,
+		oldHash).Scan(&userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("revoke old refresh token: %w", err)
+	}
+
+	_, err = tx.Exec(ctx,
+		`INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+		userID, newHash, expiresAt)
+	if err != nil {
+		return false, fmt.Errorf("add new refresh token: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit rotate: %w", err)
+	}
+	return true, nil
 }
 
 func (d *DBStore) RevokeRefreshToken(ctx context.Context, tokenHash string) error {

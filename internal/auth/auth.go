@@ -104,6 +104,15 @@ func HashPassword(password string) (string, error) {
 	return string(bytes), nil
 }
 
+// dummyHash is a real bcrypt hash that no user owns.
+var dummyHash, _ = HashPassword("no user has this password")
+
+// CheckPasswordNoUser takes as long as a real password check, so the response time
+// doesn't show whether an account exists.
+func CheckPasswordNoUser(password string) {
+	CheckPasswordHash(password, dummyHash)
+}
+
 func CheckPasswordHash(password, hash string) bool {
 	err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
 	return err == nil

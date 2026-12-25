@@ -2,9 +2,15 @@
 package model
 
 import (
+	"errors"
 	"time"
 
 	"github.com/gofrs/uuid"
+)
+
+var (
+	ErrUserExists   = errors.New("user already exists")
+	ErrUserNotFound = errors.New("user not found")
 )
 
 type User struct {

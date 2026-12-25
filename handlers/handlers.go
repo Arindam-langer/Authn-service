@@ -3,6 +3,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,7 +11,11 @@ import (
 	"time"
 
 	"github.com/Arindam-langer/authn-service/internal/auth"
+	"github.com/Arindam-langer/authn-service/internal/model"
 )
+
+// Same message for an unknown phone number and a wrong password.
+const invalidCredentials = "invalid credentials"
 
 type Handler struct {
 	store      UserStore
@@ -42,13 +47,18 @@ func (h *Handler) SignIn(w http.ResponseWriter, req *http.Request) {
 
 	phoneUUID := auth.GeneratePhoneUUID(body.PhoneNumber)
 	user, err := h.store.GetUserByPhoneUUID(req.Context(), phoneUUID)
+	if errors.Is(err, model.ErrUserNotFound) {
+		auth.CheckPasswordNoUser(body.Password)
+		throwError(w, invalidCredentials, http.StatusUnauthorized, nil)
+		return
+	}
 	if err != nil {
-		throwError(w, "user not found", http.StatusNotFound, err)
+		throwError(w, "failed to sign in", http.StatusInternalServerError, err)
 		return
 	}
 
 	if !auth.CheckPasswordHash(body.Password, user.Password) {
-		throwError(w, "invalid password", http.StatusUnauthorized, nil)
+		throwError(w, invalidCredentials, http.StatusUnauthorized, nil)
 		return
 	}
 
@@ -112,6 +122,10 @@ func (h *Handler) SignUp(w http.ResponseWriter, req *http.Request) {
 
 	phoneUUID := auth.GeneratePhoneUUID(body.PhoneNumber)
 	err = h.store.CreateUser(req.Context(), body.Username, body.Email, phoneUUID, hashedPassword)
+	if errors.Is(err, model.ErrUserExists) {
+		throwError(w, "account already exists", http.StatusConflict, nil)
+		return
+	}
 	if err != nil {
 		throwError(w, "failed to create User", http.StatusInternalServerError, err)
 		return
@@ -140,13 +154,8 @@ func (h *Handler) Refresh(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Reuse Detection: If the token is already revoked, revoke ALL user sessions
 	if token.Revoked {
-		slog.Warn("Revoked refresh token reuse detected! Revoking all sessions for user", "user_id", token.UserID)
-		_ = h.authStore.RevokeAllUserTokens(req.Context(), token.UserID)
-
-		clearRefreshTokenCookie(w)
-		throwError(w, "refresh token reuse detected, please sign in again", http.StatusUnauthorized, nil)
+		h.rejectReusedToken(w, req.Context(), token.UserID)
 		return
 	}
 
@@ -164,21 +173,40 @@ func (h *Handler) Refresh(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	err = h.issueRefreshToken(w, req.Context(), token.UserID)
+	refreshToken, err := auth.CreateRefreshToken()
 	if err != nil {
-		slog.Error("failed to issue new refresh token", "error", err)
 		throwError(w, "failed to handle refresh token", http.StatusInternalServerError, err)
 		return
 	}
 
-	err = h.authStore.RevokeRefreshToken(req.Context(), tokenHash)
+	refreshExpiry := time.Now().Add(refreshTokenTTL)
+	rotated, err := h.authStore.RotateRefreshToken(req.Context(), tokenHash, hashToken(refreshToken), refreshExpiry)
 	if err != nil {
-		slog.Error("failed to revoke old refresh token", "error", err)
+		throwError(w, "failed to handle refresh token", http.StatusInternalServerError, err)
+		return
 	}
+	if !rotated {
+		// Another request used this token between our check above and the rotate.
+		h.rejectReusedToken(w, req.Context(), token.UserID)
+		return
+	}
+	setRefreshTokenCookie(w, refreshToken, refreshExpiry)
 
 	res := loginResponse{Code: 201}
 	w.Header().Set("Authorization", fmt.Sprintf("Bearer %s", accessToken))
 	encode(w, res, http.StatusCreated)
+}
+
+// rejectReusedToken handles a refresh token that was used twice. That is what a stolen
+// token looks like, so the user is logged out everywhere.
+func (h *Handler) rejectReusedToken(w http.ResponseWriter, ctx context.Context, userID int) {
+	slog.Warn("refresh token reuse detected, revoking all sessions", "user_id", userID)
+	if err := h.authStore.RevokeAllUserTokens(ctx, userID); err != nil {
+		slog.Error("failed to revoke all sessions", "error", err, "user_id", userID)
+	}
+
+	clearRefreshTokenCookie(w)
+	throwError(w, "refresh token reuse detected, please sign in again", http.StatusUnauthorized, nil)
 }
 
 func (h *Handler) issueRefreshToken(w http.ResponseWriter, ctx context.Context, userID int) error {
@@ -187,7 +215,7 @@ func (h *Handler) issueRefreshToken(w http.ResponseWriter, ctx context.Context, 
 		return fmt.Errorf("create token: %w", err)
 	}
 
-	refreshExpiry := time.Now().Add(7 * 24 * time.Hour)
+	refreshExpiry := time.Now().Add(refreshTokenTTL)
 	tokenHash := hashToken(refreshToken)
 
 	err = h.authStore.AddRefreshToken(ctx, userID, tokenHash, refreshExpiry)

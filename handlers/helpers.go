@@ -12,7 +12,8 @@ import (
 
 const (
 	refreshTokenCookieName = "RefreshToken"
-	refreshTokenPath       = "/refresh"
+	refreshTokenPath       = "/" // both /refresh and /signout need the cookie
+	refreshTokenTTL        = 7 * 24 * time.Hour
 )
 
 // hashToken hashes a token using SHA-256 to store or compare safely
