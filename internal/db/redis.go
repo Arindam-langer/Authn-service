@@ -13,7 +13,6 @@ type RedisClient struct {
 	client *redis.Client
 }
 
-
 // NewRedis initializes a connection to Redis and pings it to verify connection.
 func NewRedis(url string) (*RedisClient, error) {
 	opts, err := redis.ParseURL(url)
@@ -68,4 +67,3 @@ func (r *RedisClient) Allow(ctx context.Context, key string, limit int, window t
 	count := incr.Val()
 	return count <= int64(limit), nil
 }
-

@@ -33,13 +33,6 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func UpdateHeader(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Testing", "new middleware")
-		next.ServeHTTP(w, r)
-	})
-}
-
 func RecoveryMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
