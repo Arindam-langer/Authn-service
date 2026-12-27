@@ -59,7 +59,7 @@ func main() {
 
 	globalRateLimit := middleware.RateLimitMiddleware(redisStore, 100, time.Minute)
 	maxBytes := middleware.MaxBytesMiddleware(1 << 20) // 1 MB
-	chain := middleware.RecoveryMiddleware(middleware.LoggingMiddleware(middleware.UpdateHeader(globalRateLimit(maxBytes(router)))))
+	chain := middleware.RecoveryMiddleware(middleware.LoggingMiddleware(globalRateLimit(maxBytes(router))))
 
 	// Setup Server
 	srv := &http.Server{
